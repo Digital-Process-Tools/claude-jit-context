@@ -201,6 +201,16 @@ function jit_bad_pattern(p,   i, n, c, nx, depth, inbr, brpos) {
       continue
     }
     if (c == "[") { inbr = 1; brpos = i; continue }
+    # #492: PCRE syntax in an ERE. `(?` is never valid here and awk exits 2 on it
+    # (`illegal primary in regular expression`), mid-scan, so one lookahead row such as
+    # `~\.foo(?!/bar)` killed the hook awk before its END block and the hook refused EVERY
+    # tool call. `*?` `+?` `??` (lazy quantifiers) are the quiet half: awk compiles them
+    # as a quantifier applied to a quantifier and exits 0, so the row fires on text its
+    # author never meant, the same shape as `\s`. An escaped character never reaches
+    # this test -- the backslash branch above has already stepped over it -- and a `?`
+    # inside a bracket expression is handled by the inbr branch, so `\?` and `[?]` stay.
+    if (c == "(" && substr(p, i + 1, 1) == "?") return "PCRE group syntax (? is not an extended regular expression -- awk cannot compile it"
+    if ((c == "*" || c == "+" || c == "?") && substr(p, i + 1, 1) == "?") return "lazy quantifier " c "? is not an extended regular expression -- it does not mean what it does in PCRE"
     if (c == "(") { depth++; continue }
     # An unmatched ) is a LITERAL in an ERE and awk accepts it -- measured, a)b matches.
     # Refusing it would kill rules that work today, which is worse than the bug: this

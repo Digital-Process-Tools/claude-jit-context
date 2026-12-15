@@ -315,6 +315,17 @@ function jit_report_keyword(s,   w, n) {
 # come from the clone, and both go through jit_report_name() (#113).
 JIT_UNINDEXED=""
 JIT_UNINDEXED_N=0
+# #492: the verdict of the hooks own match-pattern guard (jit_bad_pattern, common-awk.sh) for
+# ONE pattern, printed as a short constant reason, or nothing when the pattern can be
+# honoured. The pattern travels through ENVIRON, never -v, so no escape in it is interpreted.
+# An unexpanded @macro is NOT judged here: jit_expand_match() already named it and wrote the
+# row through on purpose (see common.sh), so the hook refuses it by name at run time.
+jit_bad_match_why() {
+  case "$1" in
+    @[A-Za-z]*) return 0 ;;
+  esac
+  LC_ALL=C JIT_RX="$1" awk "$JIT_AWK_GUARD"'BEGIN { print jit_bad_pattern(ENVIRON["JIT_RX"]) }'
+}
 jit_unindexed() {
   # $1 layer label, $2 entry basename, $3 reason
   JIT_UNINDEXED_N=$((JIT_UNINDEXED_N + 1))
@@ -615,6 +626,22 @@ build_tool_tsv() {
     # that is not a macro unchanged, and names a macro it cannot honour on stderr while
     # writing the row through -- see common.sh for why the row is not dropped.
     match=$(jit_expand_match "$match" tools "$label/$(jit_report_name "$filename")") || jit_rc 1
+
+    # #492: the hook-time guard, applied at index time. A `~` pattern awk cannot compile
+    # (`(?!...)`) exits the hook awk 2 mid-scan and the hook then refuses EVERY tool call;
+    # one awk cannot honour (`\s`, a lazy `.*?`) matches nothing while reporting success.
+    # Refused here, by name, and NOT written -- the matcher refuses such a row anyway, so
+    # indexing it buys nothing and an older hook copy still in a plugin cache would die on it.
+    case "$match" in
+      "~"*)
+        bad_why=$(jit_bad_match_why "${match#"~"}")
+        if [ -n "$bad_why" ]; then
+          jit_unindexed "$label" "$filename" "match: pattern is not an extended regular expression awk can honour ($bad_why) -- entry skipped rather than indexed"
+          jit_rc 1
+          continue
+        fi
+        ;;
+    esac
 
     printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$tool" "$match" "$filename" "${mode:-remind}" "$require" "$forbid" "$requires" >> "$tsv_tmp"
   done
@@ -1414,6 +1441,14 @@ build_path_tsv() {
     # but the check runs here so that writing one is REFUSED and named rather than
     # indexed as a literal that can never match a path.
     match_line=$(jit_expand_match "$match_line" paths "$label/$(jit_report_name "$filename")") || jit_rc 1
+
+    # #492: every path pattern is a regex, so the same refusal as the tools layer applies.
+    bad_why=$(jit_bad_match_why "$match_line")
+    if [ -n "$bad_why" ]; then
+      jit_unindexed "$label" "$filename" "match: pattern is not an extended regular expression awk can honour ($bad_why) -- entry skipped rather than indexed"
+      jit_rc 1
+      continue
+    fi
 
     printf '%s\t%s\n' "$match_line" "$filename" >> "$tsv_tmp"
   done
