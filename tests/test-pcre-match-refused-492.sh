@@ -105,16 +105,14 @@ done
 echo "pcre body" > "$IDXDIR/tools/00-manual/pcre.md"
 echo "good rule body" > "$IDXDIR/tools/00-manual/good.md"
 HOUT="$(echo '{"tool_name":"Bash","tool_input":{"command":"git push origin main"}}' | CLAUDE_PROJECT_DIR="$WORK/hookproj" bash "$REPO/scripts/pre-tool-hook.sh" 2> /dev/null)"
-if printf '%s' "$HOUT" | grep -qF 'good rule body'; then
-  pass "the good rule still fires beside a (? row"
-else
-  fail "the hook did not fire the good rule" "$(printf '%s' "$HOUT" | cut -c1-300)"
-fi
-if printf '%s' "$HOUT" | grep -qF 'could not evaluate this call'; then
-  fail "the hook fail-closed on a (? row (#397 lockout)"
-else
-  pass "no fail-closed lockout"
-fi
+case "$HOUT" in
+  *'good rule body'*) pass "the good rule still fires beside a (? row" ;;
+  *) fail "the hook did not fire the good rule" "$(printf '%s' "$HOUT" | cut -c1-300)" ;;
+esac
+case "$HOUT" in
+  *'could not evaluate this call'*) fail "the hook fail-closed on a (? row (#397 lockout)" ;;
+  *) pass "no fail-closed lockout" ;;
+esac
 
 echo
 echo "Results: $PASS passed, $FAIL failed"
