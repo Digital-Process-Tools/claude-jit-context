@@ -339,7 +339,7 @@ END {
     # #232: whether AT LEAST ONE keyword that matched this file was specific (the 3rd
     # TSV column is anything but "generic", including missing -- the documented
     # degrade-to-specific case). A file with no key here matched on generic keywords
-    # only, and is downgraded to summary and left unmarked below.
+    # only, and is downgraded to summary below, marked only under its own summary- key (#493).
     delete vspecific
     vrown = 0
     while ((getline vl < lookup) > 0) {
@@ -395,10 +395,19 @@ END {
 
     for (vfile in vmatch) {
       # #232: a file reached ONLY through generic keywords this turn. Downgraded to
-      # title+description below and left OUT of `shown`, so the full body still arrives
+      # title+description below and kept out of the full `loc:` mark in `shown`, so the full body still arrives
       # the moment a specific keyword hits later in the session -- the entry one shot
       # is never spent on an ordinary-word match.
       generic_only = !(vfile in vspecific)
+      # #493: the summary was already delivered this session. It has its OWN mark
+      # (summary-loc:..., never the full entry loc: key), so this skips only the
+      # repeat; a later specific match is a different branch and still delivers the
+      # full body. Logged rather than silent: a suppressed match is not "no match".
+      if (generic_only && (("summary-" jit_loc_key("vocabulary", layer, vfile)) in shown)) {
+        log_matches = log_matches sep layer ":" vfile "(" vmatch[vfile] "):generic-only:summary-already-shown"
+        sep = ", "
+        continue
+      }
       # The entry is read BEFORE anything is marked shown. A row whose entry file will not
       # open was marked delivered anyway, which is exactly what a NUL-truncated row looks
       # like to one-true-awk (#78), and an entry the JSON channel cannot carry is refused
@@ -435,6 +444,12 @@ END {
         if (!generic_only) {
           shown[lockey] = 1
           jit_shown_mark(shown_file, lockey)
+        } else {
+          # #493: remembered under a distinct key so the full entry own shot stays
+          # unspent. Same marker file as the full mark, so it is aged out and cleared
+          # with it (#469) and no new file kind exists to forget.
+          shown["summary-" lockey] = 1
+          jit_shown_mark(shown_file, "summary-" lockey)
         }
         # #233: age is looked up by "layer/vfile", the same key jit_scan_entry_ages()
         # (common.sh) wrote it under. "" means no age was measured for this file --
@@ -449,9 +464,8 @@ END {
         nblk++; blk[nblk] = blk_body
         # #389: a byte record for this exact delivery, keyed on the SAME lockey
         # jit_shown_mark() just used -- so it exists precisely when the dedup mark
-        # does (never for a generic_only fire, which is never marked shown either,
-        # by the same guard one paragraph up).
-        if (!generic_only) jit_shown_mark(bytes_shown_file, lockey "\t" length(blk_body))
+        # does. #493: a generic_only fire is recorded too, keyed on its own summary- mark.
+        jit_shown_mark(bytes_shown_file, (generic_only ? "summary-" : "") lockey "\t" length(blk_body))
         # #367: JIT_CONTEXT_STATUS=fired -- one systemMessage line per entry as it
         # fires, naming the full loc: it fired from (never the bare basename alone --
         # the exact ambiguity #299 documents) and what it cost in bytes.

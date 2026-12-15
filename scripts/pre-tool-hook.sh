@@ -1237,6 +1237,12 @@ END {
       for (vfile in vmatch) {
         # #232: same downgrade as pre-prompt-hook.sh -- see the comment there.
         generic_only = !(vfile in vspecific)
+        # #493: same suppression as pre-prompt-hook.sh -- see the comment there.
+        if (generic_only && (("summary-" jit_loc_key("vocabulary", layer, vfile)) in shown)) {
+          log_matches = log_matches sep layer ":" vfile "(" vmatch[vfile] "):generic-only:summary-already-shown"
+          sep = ", "
+          continue
+        }
         # Read first, mark only what was delivered -- see the same loop in
         # pre-prompt-hook.sh for why the old order marked entries nothing had injected.
         vc = ""
@@ -1271,6 +1277,10 @@ END {
           if (!generic_only) {
             shown[vlk] = 1
             jit_shown_mark(shown_file, vlk)
+          } else {
+            # #493: see pre-prompt-hook.sh.
+            shown["summary-" vlk] = 1
+            jit_shown_mark(shown_file, "summary-" vlk)
           }
           # #233: same lookup and same "" fallback as pre-prompt-hook.sh -- see the
           # comment there.
@@ -1280,9 +1290,9 @@ END {
           log_matches = log_matches sep layer ":" vfile "(" vmatch[vfile] ")" jit_inject_tag(vent) (generic_only ? ":generic-only" : "")
           sep = ", "
           nblk++; blk[nblk] = vh "\n" vc
-          # #389: a byte record beside the mark above, same vlk -- skipped on the same
-          # generic_only guard the prompt hooks own copy of this pass already uses.
-          if (!generic_only) jit_shown_mark(bytes_shown_file, vlk "\t" length(vh "\n" vc))
+          # #389: a byte record beside the mark above. #493: a generic_only delivery is
+          # recorded too, keyed on its own summary- mark.
+          jit_shown_mark(bytes_shown_file, (generic_only ? "summary-" : "") vlk "\t" length(vh "\n" vc))
           # #391: named on fired mode too -- this branch commits immediately rather than
           # deferring like the tools loop above, because a block decision has already
           # ended the whole scan by the time vocabulary matching even starts (see the

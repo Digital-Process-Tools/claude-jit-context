@@ -139,7 +139,9 @@ assert_contains "the title/description still arrive" "$OUT1" "Generic entry desc
 assert_not_contains "the full body did NOT arrive on a generic-only match" "$OUT1" "BODY-MARKER-FOR-generic-entry"
 
 OUT2=$(run_prompt "what is the context here, second turn")
-assert_contains "a second generic-only match still fires (the shot was never spent)" "$OUT2" "Generic entry description line."
+# #493: the FULL entry's shot is still unspent (section D proves it), but the summary
+# itself is remembered under its own mark and is not repeated.
+assert_not_contains "a second generic-only match does not repeat the summary (#493)" "$OUT2" "Generic entry description line."
 
 echo ""
 echo "=== D. a later match on the SPECIFIC keyword still delivers the full body ==="

@@ -339,9 +339,15 @@ for MF in "$VOCAB_FILE" "$PATH_FILE"; do
     DIM=""
     LAYER=""
     NAME=""
+    # #493: a `summary-loc:` mark is a generic-only summary delivery; parse it as the
+    # loc: key it wraps. The raw line still keys its byte record below.
+    PARSE="$LN"
     case "$LN" in
+      summary-loc:*) PARSE="${LN#summary-}" ;;
+    esac
+    case "$PARSE" in
       loc:*)
-        REST="${LN#loc:}"
+        REST="${PARSE#loc:}"
         DIM="${REST%%:*}"
         REST="${REST#*:}"
         case "$REST" in
