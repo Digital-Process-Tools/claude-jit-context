@@ -130,5 +130,25 @@ assert_contains "the summary-delivered entry is counted, with its bytes" "$SO" "
 assert_contains "a byte size is reported rather than withheld" "$SO" "b this session"
 
 echo ""
+echo "=== E. summary then full body: one entry on the Stop line, both deliveries' bytes summed ==="
+P="$(new_project e)"
+run_prompt "$P" sess-e "what is the context here" > /dev/null
+run_prompt "$P" sess-e "now uniquespecifictoken493" > /dev/null
+BE="$(state_of "$P")/bytes-shown-sess-e.txt"
+SB="$(awk -F'\t' -v k="$SUMKEY" '$1==k{print $2}' "$BE")"
+FB="$(awk -F'\t' -v k="$FULLKEY" '$1==k{print $2}' "$BE")"
+SO="$(printf '{"session_id":"sess-e","stop_hook_active":false}' | CLAUDE_PROJECT_DIR="$P" bash "$SCRIPTS/stop-hook.sh" 2> /dev/null)"
+assert_contains "counted once, not once per delivery" "$SO" "JIT : 1 entry, "
+assert_contains "bytes are the sum of the summary and the full delivery" "$SO" "$((SB + FB))b this session"
+assert_contains "positive control: both byte records exist" "$SB/$FB" "/"
+
+echo ""
+echo "=== F. jit-stats reads a summary-loc: mark as the vocabulary entry it wraps ==="
+P="$(new_project f)"
+run_prompt "$P" sess-f "what is the context here" > /dev/null
+JS="$(CLAUDE_PROJECT_DIR="$P" bash "$SCRIPTS/jit-stats.sh" 2>&1)"
+assert_contains "the row names the entry, dim vocabulary, with a byte count" "$JS" "generic-entry.md  dim=vocabulary layer=00-manual bytes=3"
+
+echo ""
 echo "== Results: $PASS passed, $FAIL failed =="
 [ "$FAIL" -eq 0 ]

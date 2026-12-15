@@ -216,6 +216,8 @@ JIT_FIRED_CLASS=() # Y (00-manual, known), N (another layer, known), U (bare, un
 # re-derived from JIT_FIRED_IDS, because that string is NL-joined and this is read
 # back by exact value, not by position.
 JIT_FIRED_RAWID=()
+# #493: per slot, the raw mark of an earlier summary delivery of the same entry ("" when none).
+JIT_FIRED_EXTRA=()
 # #461: a name holding `/` or a backslash is refused by tests, not by `*/*` and `*\\*`
 # case patterns -- the directory validator read the `*/*` arms of this loop as the hook
 # naming a further file (release-preview-t12 held, t13 cleared).
@@ -309,6 +311,23 @@ for _jit_mf in "$VOCAB_FILE" "$PATH_FILE"; do
           && [ "${_jit_line#*"$_jit_bs"}" = "$_jit_line" ] || continue
         _jit_name="$_jit_line"
         _jit_class="U"
+        ;;
+    esac
+    # #493: the full loc: mark of an entry whose summary was delivered first is the SAME
+    # entry, not a second one. It takes over the summary slot (so the count stays one) and
+    # remembers the summary raw mark, so the byte total still sums both deliveries.
+    case "$_jit_line" in
+      loc:*)
+        _jit_si=0
+        while [ "$_jit_si" -lt "$JIT_FIRED_N" ]; do
+          if [ "${JIT_FIRED_RAWID[$_jit_si]}" = "summary-$_jit_line" ]; then
+            JIT_FIRED_EXTRA[$_jit_si]="summary-$_jit_line"
+            JIT_FIRED_RAWID[$_jit_si]="$_jit_line"
+            JIT_FIRED_IDS="$JIT_FIRED_IDS$JIT_NL$_jit_line"
+            continue 2
+          fi
+          _jit_si=$((_jit_si + 1))
+        done
         ;;
     esac
     if [ "$JIT_FIRED_N" -ge "$JIT_FIRED_MAX" ]; then
@@ -540,7 +559,24 @@ if [ "$JIT_SIZE_KNOWN" = 1 ]; then
   JIT_BI=0
   while [ "$JIT_BI" -lt "$JIT_FIRED_N" ]; do
     _jit_rawid="${JIT_FIRED_RAWID[$JIT_BI]}"
+    _jit_extra="${JIT_FIRED_EXTRA[$JIT_BI]:-}"
     JIT_BI=$((JIT_BI + 1))
+    # #493: an entry delivered as a summary and then in full has two byte records.
+    if [ -n "$_jit_extra" ]; then
+      _jit_xneedle="$JIT_NL$_jit_extra$(printf '\t')"
+      case "$JIT_NL$JIT_BYTES_RAW$JIT_NL" in
+        *"$_jit_xneedle"*)
+          _jit_xrest="${JIT_NL}${JIT_BYTES_RAW}${JIT_NL}"
+          _jit_xrest="${_jit_xrest#*"$_jit_xneedle"}"
+          _jit_xrest="${_jit_xrest%%$JIT_NL*}"
+          case "$_jit_xrest" in
+            '' | *[!0-9]*) JIT_SIZE_KNOWN=0 ;;
+            *) JIT_BYTES_TOTAL=$((JIT_BYTES_TOTAL + _jit_xrest)) ;;
+          esac
+          ;;
+        *) JIT_SIZE_KNOWN=0 ;;
+      esac
+    fi
     _jit_needle="$JIT_NL$_jit_rawid$(printf '\t')"
     case "$JIT_NL$JIT_BYTES_RAW$JIT_NL" in
       *"$_jit_needle"*)

@@ -339,7 +339,7 @@ END {
     # #232: whether AT LEAST ONE keyword that matched this file was specific (the 3rd
     # TSV column is anything but "generic", including missing -- the documented
     # degrade-to-specific case). A file with no key here matched on generic keywords
-    # only, and is downgraded to summary and left unmarked below.
+    # only, and is downgraded to summary below, marked only under its own summary- key (#493).
     delete vspecific
     vrown = 0
     while ((getline vl < lookup) > 0) {
@@ -395,7 +395,7 @@ END {
 
     for (vfile in vmatch) {
       # #232: a file reached ONLY through generic keywords this turn. Downgraded to
-      # title+description below and left OUT of `shown`, so the full body still arrives
+      # title+description below and kept out of the full `loc:` mark in `shown`, so the full body still arrives
       # the moment a specific keyword hits later in the session -- the entry one shot
       # is never spent on an ordinary-word match.
       generic_only = !(vfile in vspecific)
@@ -464,8 +464,7 @@ END {
         nblk++; blk[nblk] = blk_body
         # #389: a byte record for this exact delivery, keyed on the SAME lockey
         # jit_shown_mark() just used -- so it exists precisely when the dedup mark
-        # does. A generic_only fire is keyed on its own summary- mark (#493).
-        # #493: a summary delivery has a record too, keyed on its own mark.
+        # does. #493: a generic_only fire is recorded too, keyed on its own summary- mark.
         jit_shown_mark(bytes_shown_file, (generic_only ? "summary-" : "") lockey "\t" length(blk_body))
         # #367: JIT_CONTEXT_STATUS=fired -- one systemMessage line per entry as it
         # fires, naming the full loc: it fired from (never the bare basename alone --
