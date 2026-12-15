@@ -106,6 +106,15 @@ done
 if grep -q 'FATAL' "$WORK/crash.out"; then pass "the crash is reported as FATAL"; else fail "the crash was not reported" "$(cut -c1-300 "$WORK/crash.out")"; fi
 
 echo "== #480: the index keeps its mode =="
+case "$(uname -s 2> /dev/null)" in
+  MINGW* | MSYS* | CYGWIN*)
+    echo "  SKIPPED: NTFS under Git Bash reports synthetic POSIX modes -- the #480 mode assertions are UNTESTED on this leg"
+    echo ""
+    echo "PASS=$PASS FAIL=$FAIL"
+    [ "$FAIL" -eq 0 ]
+    exit
+    ;;
+esac
 for want in 0644 0664 0600; do
   P="$WORK/m$want"
   mkproj "$P"
