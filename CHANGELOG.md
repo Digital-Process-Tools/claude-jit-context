@@ -7,6 +7,77 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-16
+
+### Added
+
+- A guard for the Anthropic directory validator's eleventh known trigger, a `case` pattern written with its optional leading parenthesis (`(*x*)`), found on claude-remember. `tests/test-no-paren-case-patterns.sh` fails on one in any shipped script; jit-context has none today. `docs/releasing.md` now validates the release tree in the portal before the tag, since the listing auto-publishes, and its claims about the first real release are checked against v0.13.0 to v0.16.0 (#472).
+
+### Changed
+
+- **`PRIVACY.md` is exact about what the hooks keep** (#466). The scratch file in `$TMPDIR`
+  holds the start of the prompt in every project, not only opted-in ones; a tool call logs
+  every word of its command that contains a `/`, URLs included, rather than its first 120
+  bytes; the `bytes-shown-*` markers are not aged out yet (#469); and the hooks read git's
+  metadata outside the project to spot a wrong worktree. The second release audit of v0.16.0
+  caught all four.
+
+### Fixed
+
+- **The `claude plugin validate --strict` reserved-name exception in the release smoke test is removed now that the plugin is renamed** (#455, carried forward from the v0.13.0 gate-3 security audit round 1). `_only_reserved_name_error()` in `.github/scripts/smoke_release_tree.py` (#445/#448) let exactly one validate error through as a warning when the validator's own output named the plugin a reserved name -- CLI 2.1.287 rejected the `claude-` prefix this repository carried at the time. #452 renamed the plugin away from that prefix, so `claude plugin validate --strict` no longer reports that error for this tree, and the carve-out was dead code going forward. It also had an independent parsing gap: a second real error block whose own heading did not match the regex it expected (e.g. a per-file heading like `Found 1 error in hooks.json:`) was never counted, so the function could still return true and let a genuine second error through.
+  Removing the whole exception settles both at once: a future `claude plugin validate --strict` error of any kind, reserved-name shaped or not, recognized heading or not, now fails the smoke test outright rather than carrying forward a carve-out whose only remaining effect would be to mask some unrelated error.
+
+- **The release checklist's marketplace step now requires the `claude-marketplace` PR to be *merged*, not merely opened, before a plugin rename counts as shipped** (#457). v0.13.0 through v0.16.0 shipped the `claude-jit-context` → `jit-context` rename while the matching `claude-marketplace` rename PR sat open, leaving the README's install command and the `#452` entry's claim about the `renames` map false for the whole gap. `.claude/jit-context/paths/00-manual/release.md`'s marketplace step now says to check the live PR state before tagging, rather than trusting that a PR exists.
+
+- `bytes-shown-<session>.txt` markers are now aged out after seven days and cleared on resume, like the other three marker kinds. `session-start-hook.sh` named only `vocab-shown`, `path-shown` and `edited`, so the per-session byte counts `jit_shown_mark` writes (#389) were kept forever, and `PRIVACY.md`'s seven-day claim was wrong for them (#469).
+
+- `rebuild-tsv.sh`'s ambiguous-vocabulary-keyword collision report fed `layerdir` to its `bytesof()` helper through `awk -v`, which decodes backslash escapes in the value it receives -- the same mistake #424 fixed for `JIT_BASE`/`tools_base`/`vocab_base` and #437 fixed for `GENERIC_WORDS_FILE`/`GENERIC_WORDS_FILES`, left untouched in this one other spot. On a backslash-bearing `CLAUDE_PROJECT_DIR`, every file in that report's layer opened against the mangled path and failed, so every entry was reported "unmeasured" instead of its real byte count. `layerdir` now travels through `ENVIRON` instead (#475).
+
+- **A `check_release_tree.py` crash no longer reads as a pass** (#476). `tests/test-release-branch-437.sh` and `tests/test-release-branch-461.sh` decided pass/fail by checking whether the output had any `^FAIL ` line, so a non-zero exit with no FAIL line at all -- a traceback, not a reported offender -- took the same branch as a genuinely clean run. The two outcomes are now told apart.
+
+- **The release-branch equivalence test now builds the ref the workflow actually publishes** (#477). `tests/test-release-branch-461.sh` hard-coded `--ref HEAD`, while `.github/workflows/release-branch.yml` builds and publishes `$SOURCE_REF`. On a `workflow_dispatch` run with an older `ref=` input the two diverge, and the equivalence step was silently checking the wrong tree. It now reads `$SOURCE_REF` from the environment, falling back to `HEAD` for a local/manual run.
+
+- **`detect_heredoc_lines()` in `tests/test-no-heredocs-459.sh` no longer confuses a read failure with a clean file** (#478). An `awk` failure (a vanished file, a permissions problem) produced the same empty string as a file that was genuinely scanned and found clean. `awk`'s own exit status is now captured separately from `grep`'s, so an unreadable file is reported distinctly instead of silently passing.
+
+- **A crashed helper process no longer truncates a committed index** (#480). On macOS 27,
+  the built-in `/bin/bash` 3.2.57 can kill forked `awk` children with `Bus error: 10`
+  partway through `rebuild-tsv.sh` -- not reproducible under Homebrew bash, and too rare in
+  this plugin's own short test runs to ever show up there. `rebuild-tsv.sh` already
+  detected one shape of that crash and reported it, but it had already truncated the REAL,
+  committed `00-index.tsv` before the rebuild loop even started, so the run kept writing
+  into the file a fresh clone and the hooks read as this tree's rules -- in the reporter's
+  project, 7 indexes ended up empty and the largest went from 3,714 rows to 1,430.
+
+  Every index is now built into a temp file in the same directory and swapped into place
+  with a single `mv` only when that index's own build finished clean; a crashed helper
+  still exits the whole rebuild non-zero, but the previously committed index for the layer
+  it crashed in is left on disk, untouched, byte-identical to what it was before the run.
+
+- **A rebuilt index keeps its file mode** (#480). The temp file `rebuild-tsv.sh` builds into is
+  created by `mktemp` at 0600 and was `mv`'d over the index, so a 0644 `00-index.tsv` became
+  0600 on every rebuild and a reader under another uid lost the layer. The rebuilt index now
+  takes the previous index's mode, or the umask default (`0666 & ~umask`) when there was none.
+  Done with `perl`, which works the same on macOS, Linux and Git Bash; if the mode cannot be
+  set the rebuild warns and keeps going rather than failing.
+
+- **A 1s tie in `tests/run-all.sh`'s timing block sorted by name, failing `tests/test-run-all-timing.sh` on a loaded Windows runner** (#482). `test-b-slow.sh` sleeps long enough that it almost never ties with the near-instant fixture, and the ordering check only fails the test when the two printed times actually differ -- a genuine tie is reported as inconclusive rather than as a flake.
+
+- **A crashed match-pattern guard no longer reads as "pattern OK"** (#492). `rebuild-tsv.sh`
+  ran the hook's pattern guard through `jit_bad_match_why()` without looking at the awk's exit
+  status, so a guard that died printed nothing, which is exactly what a clean pattern prints:
+  a `~foo(?!bar)` row was indexed and the rebuild exited 0. A crashed guard is now a helper
+  crash like the others (#480): the entry is not indexed, the rebuild reports `FATAL` and exits 2.
+
+- A `match:` written in PCRE syntax -- a lookahead or group such as `(?!/bar)`, or a lazy quantifier such as `.*?` -- is now refused by the match-pattern guard and by `rebuild-tsv.sh` at index time (#492). `(?` is a fatal awk error, so one such row used to make the pre-tool hook's awk exit 2 and the hook refused every tool call until someone deleted the rule file by hand; a lazy quantifier compiles and silently matches something else. A refused tools or paths row is named in the rebuild report, not written to `00-index.tsv`, and rebuild exits 1. The atomic index swap that stops a crashed rebuild from leaving a half-written tracked index (#480) is already on `main` and was not in 0.16.0, which is what the reporter ran.
+
+- A vocabulary entry reached only through generic (ordinary-word) keywords is now delivered as a summary once per session instead of on every prompt and tool call that repeats the word (#493). The summary is remembered under its own `summary-loc:` mark in the existing `vocab-shown` file, so it ages out and clears with the other markers and never spends the entry's full-body shot: a later specific match still delivers the full entry (#232). These summary deliveries also get a byte record now, so the Stop line and `/jit-context:stats` count them instead of under-reporting.
+
+### Security
+
+- **The heredoc-body sink allowlist checked the WHOLE line for a known data sink, so a decoy sink sharing the line with the real heredoc operator -- separated by `;` or `&&` -- could still hide a non-sink command's heredoc body from a `forbid:`/`~`/`mode: block` rule** (#447, carried forward from the v0.12.0 gate-3 security audit round 2). `jit_heredoc_opener_is_known_sink()` never bound the `<<` operator to the specific simple command it trails, so `cat > /dev/null </dev/null; bash <<EOF` matched the `cat` pattern anchored earlier on the same line and stripped `bash`'s own heredoc body as if `bash` itself were the sink -- the same shape the round-1 fake-arithmetic-opener bug could then hide behind, since an unrelated sink decoy ahead of a `(( y = 1<<EOF ))` line made that fake opener match too. The closing-delimiter extraction also kept only a single optional quote or backslash character on each side of the bare identifier, so a delimiter bash itself builds by concatenating several quoted/escaped/bare pieces -- `<<EOF"X"` (bash closes at `EOFX`), `<<EOF-1` (bash closes at `EOF-1`, since `-` and digits are ordinary bare word characters), `<<E\OF` (bash collapses the backslash and closes at `EOF`) -- closed at the wrong line for the stripper, either leaving a real sink's own data wrongly visible or never finding a close at all.
+  Fixed by binding the sink allowlist check to just the clause the operator sits in, bounded by the nearest `;` or `&` on either side, and by replaying bash's own word-formation rule one character at a time to compute the real closing delimiter -- a bare run of ordinary characters, a single-quoted run, a double-quoted run (where an escaped double-quote, backslash, dollar or backtick collapses to the literal character), or a single backslash-escaped character outside quotes, concatenated with no gap. Binding the operator to its own clause also closes the arithmetic-decoy combination: the fake opener's own clause has no sink in it either way, so it is never treated as a real heredoc. `jit_heredoc_opener_has_danger_token()` now runs on that same clause too, which is more precise than the whole line and never less conservative, since a pipe or substitution in an unrelated earlier clause has nothing to do with this heredoc's own command.
+  The #442 changelog entry's claim that "an unrecognized command keeps its body visible by default" was not true for any of the shapes above -- each one reached a RECOGNIZED sink's allowlist match through the decoy, not an unrecognized command at all. This entry corrects that scope: the allowlist direction was always safe, but it was being evaluated against the wrong clause.
+
 ## [0.16.0] - 2026-10-04
 
 ### Added
@@ -4023,7 +4094,8 @@ and publishes it.
 
 Initial internal version: tool and path rules, configured through `config.json`.
 
-[Unreleased]: https://github.com/Digital-Process-Tools/claude-jit-context/compare/v0.16.0...HEAD
+[Unreleased]: https://github.com/Digital-Process-Tools/claude-jit-context/compare/v0.17.0...HEAD
+[0.17.0]: https://github.com/Digital-Process-Tools/claude-jit-context/releases/tag/v0.17.0
 [0.16.0]: https://github.com/Digital-Process-Tools/claude-jit-context/releases/tag/v0.16.0
 [0.15.0]: https://github.com/Digital-Process-Tools/claude-jit-context/releases/tag/v0.15.0
 [0.14.0]: https://github.com/Digital-Process-Tools/claude-jit-context/releases/tag/v0.14.0
