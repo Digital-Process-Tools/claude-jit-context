@@ -230,9 +230,16 @@ for _jit_mf in "$VOCAB_FILE" "$PATH_FILE"; do
     _jit_dim=""
     _jit_layer=""
     _jit_class="U"
+    # #493: a `summary-loc:` mark is a generic-only summary delivery. It is parsed as
+    # the loc: key it wraps (same dimension, layer, name, class) but keeps its own raw
+    # identity, so its byte record matches and it never merges into the full entry mark.
+    _jit_parse="$_jit_line"
     case "$_jit_line" in
+      summary-loc:*) _jit_parse="${_jit_line#summary-}" ;;
+    esac
+    case "$_jit_parse" in
       loc:*)
-        _jit_rest="${_jit_line#loc:}"
+        _jit_rest="${_jit_parse#loc:}"
         _jit_dim="${_jit_rest%%:*}"
         _jit_rest="${_jit_rest#*:}"
         # A malformed loc: line (no second colon -- a hand-edited marker, an older test
