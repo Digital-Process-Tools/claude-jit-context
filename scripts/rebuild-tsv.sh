@@ -324,7 +324,15 @@ jit_bad_match_why() {
   case "$1" in
     @[A-Za-z]*) return 0 ;;
   esac
+  # The awk's own exit status is this function's: a guard that crashed printed nothing, and
+  # nothing read as "pattern OK" (#492 audit). Callers raise `jit_rc 2` on a non-zero return --
+  # it runs in a $( ) subshell, so it cannot raise it itself -- and do not index the row.
   LC_ALL=C JIT_RX="$1" awk "$JIT_AWK_GUARD"'BEGIN { print jit_bad_pattern(ENVIRON["JIT_RX"]) }'
+}
+jit_bad_match_crashed() {
+  # $1 entry label for the report
+  echo "FATAL    $1: the match-pattern guard (awk) crashed -- the pattern could not be judged, so the entry was NOT indexed (#492)" >&2
+  jit_rc 2
 }
 jit_unindexed() {
   # $1 layer label, $2 entry basename, $3 reason
@@ -423,6 +431,13 @@ truncate_index() {
     echo "         -- under JIT_BASE=$JIT_BASE" >&2
     jit_rc 2
     return 1
+  fi
+  # mktemp creates 0600, and commit_index()'s mv would carry that over the real index, so a
+  # 0644 index became 0600 on every rebuild and a reader under another uid lost the layer.
+  # Give the temp file the old index's mode, or the umask default when there was none.
+  # perl, not `chmod --reference` / `stat -c`: neither exists on both BSD and GNU userlands.
+  if ! perl -e 'my $m = -f $ARGV[0] ? (stat($ARGV[0]))[2] & 07777 : 0666 & ~umask; chmod($m, $ARGV[1]) or exit 1' "$tsv" "$tmp" 2> /dev/null; then
+    echo "WARN     $disp: could not copy the index's file mode onto the rebuilt index -- it keeps mktemp's 0600" >&2
   fi
   printf '%s' "$tmp"
   return 0
@@ -634,7 +649,10 @@ build_tool_tsv() {
     # indexing it buys nothing and an older hook copy still in a plugin cache would die on it.
     case "$match" in
       "~"*)
-        bad_why=$(jit_bad_match_why "${match#"~"}")
+        if ! bad_why=$(jit_bad_match_why "${match#"~"}"); then
+          jit_bad_match_crashed "$label/$(jit_report_name "$filename")"
+          continue
+        fi
         if [ -n "$bad_why" ]; then
           jit_unindexed "$label" "$filename" "match: pattern is not an extended regular expression awk can honour ($bad_why) -- entry skipped rather than indexed"
           jit_rc 1
@@ -1443,7 +1461,10 @@ build_path_tsv() {
     match_line=$(jit_expand_match "$match_line" paths "$label/$(jit_report_name "$filename")") || jit_rc 1
 
     # #492: every path pattern is a regex, so the same refusal as the tools layer applies.
-    bad_why=$(jit_bad_match_why "$match_line")
+    if ! bad_why=$(jit_bad_match_why "$match_line"); then
+      jit_bad_match_crashed "$label/$(jit_report_name "$filename")"
+      continue
+    fi
     if [ -n "$bad_why" ]; then
       jit_unindexed "$label" "$filename" "match: pattern is not an extended regular expression awk can honour ($bad_why) -- entry skipped rather than indexed"
       jit_rc 1
