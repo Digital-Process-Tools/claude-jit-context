@@ -543,6 +543,8 @@ function jit_bad_pattern(p,   i, n, c, nx, depth, inbr, brpos) {
       continue
     }
     if (c == "[") { inbr = 1; brpos = i; continue }
+    if (c == "(" && substr(p, i + 1, 1) == "?") return "PCRE group syntax (? is not an extended regular expression -- awk cannot compile it"
+    if ((c == "*" || c == "+" || c == "?") && substr(p, i + 1, 1) == "?") return "lazy quantifier " c "? is not an extended regular expression -- it does not mean what it does in PCRE"
     if (c == "(") { depth++; continue }
     if (c == ")") { if (depth > 0) depth--; continue }
   }
@@ -976,12 +978,82 @@ function jit_heredoc_quote_states(lines, n, qin,    i, state) {
     state = jit_heredoc_line_exit_state(lines[i], state)
   }
 }
-function jit_strip_heredoc_body(s, unconditional,    n, lines, i, j, out, strip_tabs, delim, line, rest, probed, op, word, prefix, q1, q2, q3, qclass, close_i, quote_in, lt2) {
-  lt2 = sprintf("%c%c", 60, 60)
+function jit_heredoc_clause_at(line, col, state0,    i, c, start, endp, len, state, instate, q1, q2, bs) {
   q1 = sprintf("%c", 39)
   q2 = sprintf("%c", 34)
-  q3 = sprintf("%c%c", 92, 92)
-  qclass = "[" q1 q2 q3 "]?"
+  bs = sprintf("%c", 92)
+  len = length(line)
+  state = state0
+  for (i = 1; i <= len; i++) {
+    instate[i] = state
+    c = substr(line, i, 1)
+    if (state == 0) {
+      if (c == q1) state = 1
+      else if (c == q2) state = 2
+      else if (c == bs) { i++; instate[i] = -1 }
+    } else if (state == 1) {
+      if (c == q1) state = 0
+    } else if (state == 2) {
+      if (c == bs) { i++; instate[i] = -1 }
+      else if (c == q2) state = 0
+    }
+  }
+  start = 1
+  for (i = col - 1; i >= 1; i--) {
+    c = substr(line, i, 1)
+    if ((c == ";" || c == "&") && instate[i] == 0) { start = i + 1; break }
+  }
+  endp = len
+  for (i = col; i <= len; i++) {
+    c = substr(line, i, 1)
+    if ((c == ";" || c == "&") && instate[i] == 0) { endp = i - 1; break }
+  }
+  if (endp < start) return ""
+  return substr(line, start, endp - start + 1)
+}
+function jit_heredoc_scan_word(line, start,    i, n, c, nc, state, word, bs, q1, q2, stopchars) {
+  q1 = sprintf("%c", 39)
+  q2 = sprintf("%c", 34)
+  bs = sprintf("%c", 92)
+  stopchars = " \t" bs q1 q2 ";&|<>()"
+  n = length(line)
+  i = start
+  state = 0
+  word = ""
+  while (i <= n) {
+    c = substr(line, i, 1)
+    if (state == 0) {
+      if (c == q1) { state = 1; i++; continue }
+      if (c == q2) { state = 2; i++; continue }
+      if (c == bs) {
+        if (i == n) break
+        word = word substr(line, i + 1, 1)
+        i += 2
+        continue
+      }
+      if (index(stopchars, c) > 0) break
+      word = word c
+      i++
+      continue
+    }
+    if (state == 1) {
+      if (c == q1) { state = 0; i++; continue }
+      word = word c
+      i++
+      continue
+    }
+    if (c == q2) { state = 0; i++; continue }
+    if (c == bs && i < n) {
+      nc = substr(line, i + 1, 1)
+      if (nc == q2 || nc == bs || nc == "$" || nc == "`") { word = word nc; i += 2; continue }
+    }
+    word = word c
+    i++
+  }
+  return word
+}
+function jit_strip_heredoc_body(s, unconditional,    n, lines, i, j, out, strip_tabs, delim, line, rest, probed, word, prefix, close_i, quote_in, lt2, op_col, after_pos) {
+  lt2 = sprintf("%c%c", 60, 60)
   n = split(s, lines, "\n")
   jit_heredoc_quote_states(lines, n, quote_in)
   out = ""
@@ -990,15 +1062,16 @@ function jit_strip_heredoc_body(s, unconditional,    n, lines, i, j, out, strip_
     line = lines[i]
     probed = " " line
     close_i = 0
-    if (match(probed, "[^<]" lt2 "-?[ \t]*" qclass "[A-Za-z_][A-Za-z0-9_]*" qclass)) {
+    if (match(probed, "[^<]" lt2)) {
       prefix = substr(probed, 1, RSTART)
       if (!jit_heredoc_opener_is_suppressed(prefix, quote_in[i])) {
-        op = substr(probed, RSTART + 1, RLENGTH - 1)
-        strip_tabs = (substr(op, 1, 3) == lt2 "-")
-        word = op
-        sub("^" lt2 "-?[ \t]*", "", word)
-        gsub("[" q1 q2 q3 "]", "", word)
-        if (word != "" && (unconditional || jit_heredoc_opener_is_known_sink(line))) {
+        op_col = RSTART
+        after_pos = op_col + length(lt2)
+        strip_tabs = (substr(line, after_pos, 1) == "-")
+        if (strip_tabs) after_pos++
+        while (substr(line, after_pos, 1) == " " || substr(line, after_pos, 1) == "\t") after_pos++
+        word = jit_heredoc_scan_word(line, after_pos)
+        if (word != "" && (unconditional || jit_heredoc_opener_is_known_sink(jit_heredoc_clause_at(line, op_col, quote_in[i])))) {
           delim = word
           for (j = i + 1; j <= n; j++) {
             rest = lines[j]
@@ -1498,10 +1571,14 @@ if [ -n "${CLAUDE_PROJECT_DIR:-}" ] && [ "${JIT_CONTEXT_ALLOW_CROSS_TREE:-}" != 
   unset JIT_CWD_TOP JIT_PROJ_TOP
 fi
 JIT_RC=0
+JIT_RC2_COUNT=0
 jit_rc() {
   [ "$1" -gt "$JIT_RC" ] && JIT_RC="$1"
+  [ "$1" -eq 2 ] && JIT_RC2_COUNT=$((JIT_RC2_COUNT + 1))
   return 0
 }
+JIT_TEMP_FILES=()
+trap 'rm -f "${JIT_TEMP_FILES[@]}" 2> /dev/null' EXIT
 JIT_AWK_REPORT_NAME='
 function jit_report_name(s) {
   if (s == "" || length(s) > 64) return ENVIRON["JIT_NAME_WITHHELD"]
@@ -1520,6 +1597,16 @@ function jit_report_keyword(s,   w, n) {
 '
 JIT_UNINDEXED=""
 JIT_UNINDEXED_N=0
+jit_bad_match_why() {
+  case "$1" in
+    @[A-Za-z]*) return 0 ;;
+  esac
+  LC_ALL=C JIT_RX="$1" awk "$JIT_AWK_GUARD"'BEGIN { print jit_bad_pattern(ENVIRON["JIT_RX"]) }'
+}
+jit_bad_match_crashed() {
+  echo "FATAL    $1: the match-pattern guard (awk) crashed -- the pattern could not be judged, so the entry was NOT indexed (#492)" >&2
+  jit_rc 2
+}
 jit_unindexed() {
   JIT_UNINDEXED_N=$((JIT_UNINDEXED_N + 1))
   JIT_UNINDEXED="$JIT_UNINDEXED    [$1] $(jit_report_name "$2"): $3
@@ -1540,7 +1627,7 @@ if [ "$JIT_DIMS_FOUND" = 0 ]; then
 fi
 echo "rebuild-tsv: writing JIT_BASE=$JIT_BASE (CLAUDE_PROJECT_DIR=${CLAUDE_PROJECT_DIR:-<unset, so the current directory>}, cwd=$(pwd))" >&2
 truncate_index() {
-  local tsv="$1" disp="${2:-$1}" why=""
+  local tsv="$1" disp="${2:-$1}" tmp
   if [ -L "$tsv" ]; then
     echo "FATAL    $disp: could not be written -- that path is a SYMBOLIC LINK, not a file" >&2
     echo "         -- refusing to truncate or write through a symlinked index path" >&2
@@ -1549,13 +1636,50 @@ truncate_index() {
     jit_rc 2
     return 1
   fi
-  if : 2> /dev/null > "$tsv"; then return 0; fi
-  [ -d "$tsv" ] && why=" -- there is a DIRECTORY at that path, not a file"
-  echo "FATAL    $disp: could not be written$why" >&2
-  echo "         -- that index was NOT rebuilt and is now stale." >&2
-  echo "         -- under JIT_BASE=$JIT_BASE" >&2
-  jit_rc 2
-  return 1
+  if [ -d "$tsv" ]; then
+    echo "FATAL    $disp: could not be written -- there is a DIRECTORY at that path, not a file" >&2
+    echo "         -- that index was NOT rebuilt and is now stale." >&2
+    echo "         -- under JIT_BASE=$JIT_BASE" >&2
+    jit_rc 2
+    return 1
+  fi
+  tmp="$(mktemp "$(dirname "$tsv")/.$(basename "$tsv").XXXXXX" 2> /dev/null)"
+  if [ -z "$tmp" ] || [ ! -e "$tmp" ]; then
+    echo "FATAL    $disp: could not create a temp file to rebuild into" >&2
+    echo "         -- that index was NOT rebuilt and is now stale." >&2
+    echo "         -- under JIT_BASE=$JIT_BASE" >&2
+    jit_rc 2
+    return 1
+  fi
+  if ! perl -e 'my $m = -f $ARGV[0] ? (stat($ARGV[0]))[2] & 07777 : 0666 & ~umask; chmod($m, $ARGV[1]) or exit 1' "$tsv" "$tmp" 2> /dev/null; then
+    echo "WARN     $disp: could not copy the index's file mode onto the rebuilt index -- it keeps mktemp's 0600" >&2
+  fi
+  printf '%s' "$tmp"
+  return 0
+}
+commit_index() {
+  local tmp="$1" tsv="$2" disp="$3" rc2_before="$4"
+  if [ "$JIT_RC2_COUNT" -gt "$rc2_before" ]; then
+    rm -f "$tmp" 2> /dev/null
+    echo "FATAL    $disp: a helper process failed while this index was being rebuilt -- the partial rebuild was discarded and the COMMITTED index on disk was left untouched (#480)" >&2
+    return 1
+  fi
+  if [ -L "$tsv" ]; then
+    rm -f "$tmp" 2> /dev/null
+    echo "FATAL    $disp: could not be written -- that path is now a SYMBOLIC LINK -- refusing to swap the rebuilt index into place" >&2
+    echo "         -- that index was NOT rebuilt and is now stale." >&2
+    jit_rc 2
+    return 1
+  fi
+  if ! mv -f "$tmp" "$tsv" 2> /dev/null; then
+    rm -f "$tmp" 2> /dev/null
+    echo "FATAL    $disp: the rebuilt index could not be moved into place" >&2
+    echo "         -- that index was NOT rebuilt and is now stale." >&2
+    echo "         -- under JIT_BASE=$JIT_BASE" >&2
+    jit_rc 2
+    return 1
+  fi
+  return 0
 }
 jit_layer_symlinked() {
   if [ -L "$1" ]; then
@@ -1579,7 +1703,13 @@ build_tool_tsv() {
   local T0
   T0=$(_ms)
   [ -d "$dir" ] || return
-  truncate_index "$tsv" "$label/${tsv##*/}" || return
+  local tsv_tmp rc2_before
+  tsv_tmp=$(truncate_index "$tsv" "$label/${tsv##*/}") || {
+    jit_rc 2
+    return
+  }
+  JIT_TEMP_FILES+=("$tsv_tmp")
+  rc2_before=$JIT_RC2_COUNT
   for md in "$dir"/*.md; do
     [ -f "$md" ] || continue
     local filename
@@ -1616,10 +1746,27 @@ build_tool_tsv() {
       continue
     fi
     match=$(jit_expand_match "$match" tools "$label/$(jit_report_name "$filename")") || jit_rc 1
-    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$tool" "$match" "$filename" "${mode:-remind}" "$require" "$forbid" "$requires" >> "$tsv"
+    case "$match" in
+      "~"*)
+        if ! bad_why=$(jit_bad_match_why "${match#"~"}"); then
+          jit_bad_match_crashed "$label/$(jit_report_name "$filename")"
+          continue
+        fi
+        if [ -n "$bad_why" ]; then
+          jit_unindexed "$label" "$filename" "match: pattern is not an extended regular expression awk can honour ($bad_why) -- entry skipped rather than indexed"
+          jit_rc 1
+          continue
+        fi
+        ;;
+    esac
+    printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$tool" "$match" "$filename" "${mode:-remind}" "$require" "$forbid" "$requires" >> "$tsv_tmp"
   done
-  COUNT=$(wc -l < "$tsv" | tr -d ' ')
-  _log "rebuild-tsv" $(($(_ms) - T0)) "$label: $COUNT rules"
+  COUNT=$(wc -l < "$tsv_tmp" | tr -d ' ')
+  if commit_index "$tsv_tmp" "$tsv" "$label/${tsv##*/}" "$rc2_before"; then
+    _log "rebuild-tsv" $(($(_ms) - T0)) "$label: $COUNT rules"
+  else
+    _log "rebuild-tsv" $(($(_ms) - T0)) "$label: build discarded, $COUNT row(s) NOT committed (see FATAL above)"
+  fi
 }
 TOOLS_BASE="$JIT_BASE/tools"
 if [ -L "$TOOLS_BASE" ]; then
@@ -1706,7 +1853,13 @@ build_vocab_tsv() {
   if [ ! -d "$dir" ]; then
     return
   fi
-  truncate_index "$tsv" "$label/${tsv##*/}" || return
+  local tsv_tmp rc2_before
+  tsv_tmp=$(truncate_index "$tsv" "$label/${tsv##*/}") || {
+    jit_rc 2
+    return
+  }
+  JIT_TEMP_FILES+=("$tsv_tmp")
+  rc2_before=$JIT_RC2_COUNT
   local ALL_KW=()
   local ENTRY_FILENAME=() ENTRY_START=() ENTRY_COUNT=()
   for md in "$dir"/*.md; do
@@ -1887,10 +2040,14 @@ build_vocab_tsv() {
 "
       JIT_ALLGENERIC_N=$((JIT_ALLGENERIC_N + 1))
     fi
-    printf '%s\n' "${_entry_rows[@]}" >> "$tsv"
+    printf '%s\n' "${_entry_rows[@]}" >> "$tsv_tmp"
   done
-  COUNT=$(wc -l < "$tsv" | tr -d ' ')
-  _log "rebuild-tsv" $(($(_ms) - T0)) "$label: $COUNT keywords"
+  COUNT=$(wc -l < "$tsv_tmp" | tr -d ' ')
+  if commit_index "$tsv_tmp" "$tsv" "$label/${tsv##*/}" "$rc2_before"; then
+    _log "rebuild-tsv" $(($(_ms) - T0)) "$label: $COUNT keywords"
+  else
+    _log "rebuild-tsv" $(($(_ms) - T0)) "$label: build discarded, $COUNT row(s) NOT committed (see FATAL above)"
+  fi
 }
 VOCAB_BASE="$JIT_BASE/vocabulary"
 if [ -L "$VOCAB_BASE" ]; then
@@ -1909,10 +2066,16 @@ build_vocab_path_tsv() {
   local dir="$1"
   local tsv="$2"
   local label="$3"
-  local T0
+  local T0 COMMITTED
   T0=$(_ms)
   [ -d "$dir" ] || return
-  truncate_index "$tsv" "$label/${tsv##*/}" || return
+  local tsv_tmp rc2_before
+  tsv_tmp=$(truncate_index "$tsv" "$label/${tsv##*/}") || {
+    jit_rc 2
+    return
+  }
+  JIT_TEMP_FILES+=("$tsv_tmp")
+  rc2_before=$JIT_RC2_COUNT
   for md in "$dir"/*.md; do
     [ -f "$md" ] || continue
     local filename mod_rc
@@ -1934,15 +2097,21 @@ build_vocab_path_tsv() {
           printf "%s%s/\t%s\n", prefix, m[i], file
         }
       }
-    ' "$md" >> "$tsv"
+    ' "$md" >> "$tsv_tmp"
     mod_rc=$?
     if [ "$mod_rc" -ne 0 ]; then
       echo "FATAL    $label/${tsv##*/}: $(jit_report_name "$filename"): awk exited $mod_rc while reading its \"## Modules\" section -- rows for this file may be missing or partial, and the index is not this run" >&2
       jit_rc 2
     fi
   done
-  COUNT=$(wc -l < "$tsv" | tr -d ' ')
-  _log "rebuild-tsv" $(($(_ms) - T0)) "$label/${tsv##*/}: $COUNT path mappings"
+  COUNT=$(wc -l < "$tsv_tmp" | tr -d ' ')
+  COMMITTED=0
+  commit_index "$tsv_tmp" "$tsv" "$label/${tsv##*/}" "$rc2_before" && COMMITTED=1
+  if [ "$COMMITTED" -eq 1 ]; then
+    _log "rebuild-tsv" $(($(_ms) - T0)) "$label/${tsv##*/}: $COUNT path mappings"
+  else
+    _log "rebuild-tsv" $(($(_ms) - T0)) "$label/${tsv##*/}: build discarded, $COUNT row(s) NOT committed (see FATAL above)"
+  fi
 }
 for dir in "$VOCAB_BASE"/*/; do
   [ -d "$dir" ] || continue
@@ -1958,7 +2127,13 @@ build_path_tsv() {
   local T0
   T0=$(_ms)
   [ -d "$dir" ] || return
-  truncate_index "$tsv" "$label/${tsv##*/}" || return
+  local tsv_tmp rc2_before
+  tsv_tmp=$(truncate_index "$tsv" "$label/${tsv##*/}") || {
+    jit_rc 2
+    return
+  }
+  JIT_TEMP_FILES+=("$tsv_tmp")
+  rc2_before=$JIT_RC2_COUNT
   for md in "$dir"/*.md; do
     [ -f "$md" ] || continue
     local filename
@@ -1972,10 +2147,23 @@ build_path_tsv() {
       continue
     fi
     match_line=$(jit_expand_match "$match_line" paths "$label/$(jit_report_name "$filename")") || jit_rc 1
-    printf '%s\t%s\n' "$match_line" "$filename" >> "$tsv"
+    if ! bad_why=$(jit_bad_match_why "$match_line"); then
+      jit_bad_match_crashed "$label/$(jit_report_name "$filename")"
+      continue
+    fi
+    if [ -n "$bad_why" ]; then
+      jit_unindexed "$label" "$filename" "match: pattern is not an extended regular expression awk can honour ($bad_why) -- entry skipped rather than indexed"
+      jit_rc 1
+      continue
+    fi
+    printf '%s\t%s\n' "$match_line" "$filename" >> "$tsv_tmp"
   done
-  COUNT=$(wc -l < "$tsv" | tr -d ' ')
-  _log "rebuild-tsv" $(($(_ms) - T0)) "$label: $COUNT rules"
+  COUNT=$(wc -l < "$tsv_tmp" | tr -d ' ')
+  if commit_index "$tsv_tmp" "$tsv" "$label/${tsv##*/}" "$rc2_before"; then
+    _log "rebuild-tsv" $(($(_ms) - T0)) "$label: $COUNT rules"
+  else
+    _log "rebuild-tsv" $(($(_ms) - T0)) "$label: build discarded, $COUNT row(s) NOT committed (see FATAL above)"
+  fi
 }
 PATHS_BASE="$JIT_BASE/paths"
 if [ -L "$PATHS_BASE" ]; then
@@ -2033,7 +2221,7 @@ out=$(
     layerdir="$(dirname "$tsv")"
     [ -L "$layerdir" ] && continue
     layer="vocabulary/$(jit_report_name "$(basename "$layerdir")")"
-    LC_ALL=C awk -F'\t' -v layerdir="$layerdir" -v layer="$layer" "$JIT_AWK_REPORT_NAME"'
+    layerdir="$layerdir" LC_ALL=C awk -F'\t' -v layer="$layer" "$JIT_AWK_REPORT_NAME"'
       function bytesof(path,    b, line, rc, first) {
         if (path in bcache) return bcache[path]
         b = 0; first = 1
@@ -2044,7 +2232,7 @@ out=$(
         return b
       }
       $1 != "" && $2 != "" {
-        printf "%s\t%d\t%s[%s]\n", $1, bytesof(layerdir "/" $2), jit_report_name($2), layer
+        printf "%s\t%d\t%s[%s]\n", $1, bytesof(ENVIRON["layerdir"] "/" $2), jit_report_name($2), layer
       }
     ' "$tsv"
   done | LC_ALL=C awk -F'\t' -v floor="$COLLISION_BYTES_FLOOR" "$JIT_AWK_REPORT_KEYWORD"'
@@ -2218,8 +2406,9 @@ case "$JIT_RC" in
     echo "             by the matcher. That rule is on disk and will never fire." >&2
     ;;
   2)
-    echo "rebuild-tsv: exit 2 -- an index could not be written. What is on disk is NOT what this" >&2
-    echo "             run built." >&2
+    echo "rebuild-tsv: exit 2 -- at least one index above was NOT rebuilt. What is on disk for" >&2
+    echo "             it is the index this run STARTED with, left untouched rather than" >&2
+    echo "             replaced by a partial build." >&2
     ;;
 esac
 exit "$JIT_RC"

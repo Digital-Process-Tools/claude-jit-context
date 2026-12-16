@@ -595,6 +595,8 @@ function jit_bad_pattern(p,   i, n, c, nx, depth, inbr, brpos) {
       continue
     }
     if (c == "[") { inbr = 1; brpos = i; continue }
+    if (c == "(" && substr(p, i + 1, 1) == "?") return "PCRE group syntax (? is not an extended regular expression -- awk cannot compile it"
+    if ((c == "*" || c == "+" || c == "?") && substr(p, i + 1, 1) == "?") return "lazy quantifier " c "? is not an extended regular expression -- it does not mean what it does in PCRE"
     if (c == "(") { depth++; continue }
     if (c == ")") { if (depth > 0) depth--; continue }
   }
@@ -1028,12 +1030,82 @@ function jit_heredoc_quote_states(lines, n, qin,    i, state) {
     state = jit_heredoc_line_exit_state(lines[i], state)
   }
 }
-function jit_strip_heredoc_body(s, unconditional,    n, lines, i, j, out, strip_tabs, delim, line, rest, probed, op, word, prefix, q1, q2, q3, qclass, close_i, quote_in, lt2) {
-  lt2 = sprintf("%c%c", 60, 60)
+function jit_heredoc_clause_at(line, col, state0,    i, c, start, endp, len, state, instate, q1, q2, bs) {
   q1 = sprintf("%c", 39)
   q2 = sprintf("%c", 34)
-  q3 = sprintf("%c%c", 92, 92)
-  qclass = "[" q1 q2 q3 "]?"
+  bs = sprintf("%c", 92)
+  len = length(line)
+  state = state0
+  for (i = 1; i <= len; i++) {
+    instate[i] = state
+    c = substr(line, i, 1)
+    if (state == 0) {
+      if (c == q1) state = 1
+      else if (c == q2) state = 2
+      else if (c == bs) { i++; instate[i] = -1 }
+    } else if (state == 1) {
+      if (c == q1) state = 0
+    } else if (state == 2) {
+      if (c == bs) { i++; instate[i] = -1 }
+      else if (c == q2) state = 0
+    }
+  }
+  start = 1
+  for (i = col - 1; i >= 1; i--) {
+    c = substr(line, i, 1)
+    if ((c == ";" || c == "&") && instate[i] == 0) { start = i + 1; break }
+  }
+  endp = len
+  for (i = col; i <= len; i++) {
+    c = substr(line, i, 1)
+    if ((c == ";" || c == "&") && instate[i] == 0) { endp = i - 1; break }
+  }
+  if (endp < start) return ""
+  return substr(line, start, endp - start + 1)
+}
+function jit_heredoc_scan_word(line, start,    i, n, c, nc, state, word, bs, q1, q2, stopchars) {
+  q1 = sprintf("%c", 39)
+  q2 = sprintf("%c", 34)
+  bs = sprintf("%c", 92)
+  stopchars = " \t" bs q1 q2 ";&|<>()"
+  n = length(line)
+  i = start
+  state = 0
+  word = ""
+  while (i <= n) {
+    c = substr(line, i, 1)
+    if (state == 0) {
+      if (c == q1) { state = 1; i++; continue }
+      if (c == q2) { state = 2; i++; continue }
+      if (c == bs) {
+        if (i == n) break
+        word = word substr(line, i + 1, 1)
+        i += 2
+        continue
+      }
+      if (index(stopchars, c) > 0) break
+      word = word c
+      i++
+      continue
+    }
+    if (state == 1) {
+      if (c == q1) { state = 0; i++; continue }
+      word = word c
+      i++
+      continue
+    }
+    if (c == q2) { state = 0; i++; continue }
+    if (c == bs && i < n) {
+      nc = substr(line, i + 1, 1)
+      if (nc == q2 || nc == bs || nc == "$" || nc == "`") { word = word nc; i += 2; continue }
+    }
+    word = word c
+    i++
+  }
+  return word
+}
+function jit_strip_heredoc_body(s, unconditional,    n, lines, i, j, out, strip_tabs, delim, line, rest, probed, word, prefix, close_i, quote_in, lt2, op_col, after_pos) {
+  lt2 = sprintf("%c%c", 60, 60)
   n = split(s, lines, "\n")
   jit_heredoc_quote_states(lines, n, quote_in)
   out = ""
@@ -1042,15 +1114,16 @@ function jit_strip_heredoc_body(s, unconditional,    n, lines, i, j, out, strip_
     line = lines[i]
     probed = " " line
     close_i = 0
-    if (match(probed, "[^<]" lt2 "-?[ \t]*" qclass "[A-Za-z_][A-Za-z0-9_]*" qclass)) {
+    if (match(probed, "[^<]" lt2)) {
       prefix = substr(probed, 1, RSTART)
       if (!jit_heredoc_opener_is_suppressed(prefix, quote_in[i])) {
-        op = substr(probed, RSTART + 1, RLENGTH - 1)
-        strip_tabs = (substr(op, 1, 3) == lt2 "-")
-        word = op
-        sub("^" lt2 "-?[ \t]*", "", word)
-        gsub("[" q1 q2 q3 "]", "", word)
-        if (word != "" && (unconditional || jit_heredoc_opener_is_known_sink(line))) {
+        op_col = RSTART
+        after_pos = op_col + length(lt2)
+        strip_tabs = (substr(line, after_pos, 1) == "-")
+        if (strip_tabs) after_pos++
+        while (substr(line, after_pos, 1) == " " || substr(line, after_pos, 1) == "\t") after_pos++
+        word = jit_heredoc_scan_word(line, after_pos)
+        if (word != "" && (unconditional || jit_heredoc_opener_is_known_sink(jit_heredoc_clause_at(line, op_col, quote_in[i])))) {
           delim = word
           for (j = i + 1; j <= n; j++) {
             rest = lines[j]
@@ -1935,6 +2008,11 @@ END {
       close(lookup)
       for (vfile in vmatch) {
         generic_only = !(vfile in vspecific)
+        if (generic_only && (("summary-" jit_loc_key("vocabulary", layer, vfile)) in shown)) {
+          log_matches = log_matches sep layer ":" vfile "(" vmatch[vfile] "):generic-only:summary-already-shown"
+          sep = ", "
+          continue
+        }
         vc = ""
         vpath = ENVIRON["JIT_BASE"] "/vocabulary/" layer "/" vfile
         if (jit_entry_load(vpath, inject_default, 0, vent)) {
@@ -1958,6 +2036,9 @@ END {
           if (!generic_only) {
             shown[vlk] = 1
             jit_shown_mark(shown_file, vlk)
+          } else {
+            shown["summary-" vlk] = 1
+            jit_shown_mark(shown_file, "summary-" vlk)
           }
           vage = (layer ~ /00-manual/) ? jit_entry_age(layer "/" vfile) : ""
           vh = "# Vocabulary: " vfile " (matched: " vmatch[vfile] (vage != "" ? " · last edited " vage "d ago" : "") ")"
@@ -1965,7 +2046,7 @@ END {
           log_matches = log_matches sep layer ":" vfile "(" vmatch[vfile] ")" jit_inject_tag(vent) (generic_only ? ":generic-only" : "")
           sep = ", "
           nblk++; blk[nblk] = vh "\n" vc
-          if (!generic_only) jit_shown_mark(bytes_shown_file, vlk "\t" length(vh "\n" vc))
+          jit_shown_mark(bytes_shown_file, (generic_only ? "summary-" : "") vlk "\t" length(vh "\n" vc))
           if (status_mode == "fired") sys_msg = sys_msg (sys_msg != "" ? "\n" : "") "JIT : vocabulary/" layer "/" vfile " (" jit_fmt_bytes(length(vh "\n" vc)) ")"
         }
       }
